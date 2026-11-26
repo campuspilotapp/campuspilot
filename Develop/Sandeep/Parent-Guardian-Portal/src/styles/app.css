@@ -1,0 +1,2 @@
+/* React-only layout affordance for dismissing the mobile navigation drawer. */
+.mobile-backdrop{position:fixed;inset:0;background:rgba(6,10,24,.5);z-index:54;border:0}

@@ -1,0 +1,76 @@
+import React, {createContext, useContext, useMemo, useState, useCallback} from 'react';
+import {wards as initialWards} from '../data/wards';
+import {messages as initialMessages, tickets as initialTickets, leaves as initialLeaves, surveys as initialSurveys, notices as initialNotices} from '../data/portalData';
+import {initialMeetings,initialAlerts,initialConsents,initialAlertPreferences,initialGuardianProfile,initialTransactions,referenceDate,bookedMeetingSlots} from '../data/portalState';
+
+const PortalContext=createContext(null);
+const clone=x=>JSON.parse(JSON.stringify(x));
+export function PortalProvider({children}) {
+  const [wardIndex,setWardIndex]=useState(0);
+  const [navStack,setNavStack]=useState([]);
+  const [wards,setWards]=useState(()=>clone(initialWards));
+  const [dark,setDark]=useState(()=>{try{const saved=localStorage.getItem('ptu-theme');return saved?saved==='dark':window.matchMedia?.('(prefers-color-scheme: dark)')?.matches||false}catch{return false}});
+  const [authenticated,setAuthenticated]=useState(false);
+  const [drawer,setDrawer]=useState(null);
+  const [toast,setToast]=useState('');
+  const [toastAction,setToastAction]=useState(null);
+  const [messageThreads,setMessageThreads]=useState(()=>clone(initialMessages));
+  const [ticketList,setTicketList]=useState(()=>clone(initialTickets));
+  const [leaveList,setLeaveList]=useState(()=>clone(initialLeaves));
+  const [consents,setConsents]=useState(()=>clone(initialConsents));
+  const [surveyList,setSurveyList]=useState(()=>clone(initialSurveys));
+  const [meetings,setMeetings]=useState(()=>clone(initialMeetings));
+  const [bookedSlots,setBookedSlots]=useState(()=>[...bookedMeetingSlots]);
+  const [transactions,setTransactions]=useState(()=>clone(initialTransactions));
+  const [documentRequests,setDocumentRequests]=useState([]);
+  const [readNotices,setReadNotices]=useState([]);
+  const [noticeAcknowledgements,setNoticeAcknowledgements]=useState([]);
+  const [alerts,setAlerts]=useState(()=>clone(initialAlerts));
+  const [alertPreferences,setAlertPreferences]=useState(()=>clone(initialAlertPreferences));
+  const [guardianProfile,setGuardianProfile]=useState(()=>clone(initialGuardianProfile));
+  const [mentorRequests,setMentorRequests]=useState([]);
+  const [activeThreadName,setActiveThreadName]=useState('');
+  const [messageDraft,setMessageDraft]=useState('');
+  const [pendingMessageAction,setPendingMessageAction]=useState(null);
+  const [condonationStatus,setCondonationStatus]=useState({});
+  const ward=wards[wardIndex];
+  React.useEffect(()=>{document.documentElement.dataset.theme=dark?'dark':'light'},[dark]);
+  const notify=useCallback((message,action=null)=>{setToast(message);setToastAction(action);window.clearTimeout(window.__portalToast);window.__portalToast=window.setTimeout(()=>{setToast('');setToastAction(null)},3600)},[]);
+  const dismissToast=useCallback(()=>{setToast('');setToastAction(null)},[]);
+  const addAlert=useCallback((category,title,to='/overview',w=wardIndex)=>setAlerts(prev=>[{id:`AL-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,category,title,ward:w,time:'Just now',read:false,to},...prev]),[wardIndex]);
+  const sendMessage=useCallback((threadIndex,text)=>{setMessageThreads(prev=>prev.map((t,i)=>i===threadIndex?{...t,unread:0,messages:[...t.messages,{from:'you',text,time:'Just now'}]}:t));if(pendingMessageAction?.type==='condonation'&&pendingMessageAction.ward===wardIndex){setCondonationStatus(prev=>({...prev,[wardIndex]:'Under review'}));addAlert('Attendance',`Condonation request sent to ${pendingMessageAction.recipient}`,'/attendance',wardIndex);setPendingMessageAction(null);}},[pendingMessageAction,wardIndex,addAlert]);
+  const openConversation=useCallback((recipient,role,draft='',action=null)=>{setMessageThreads(prev=>{const i=prev.findIndex(t=>t.ward===wardIndex&&t.name===recipient);return i>=0?prev.map((t,j)=>j===i?{...t,unread:0}:t):[...prev,{ward:wardIndex,name:recipient,role,unread:0,messages:[]}]});setActiveThreadName(recipient);setMessageDraft(draft);setPendingMessageAction(action);},[wardIndex]);
+  const markThreadRead=useCallback(threadIndex=>setMessageThreads(prev=>prev.map((t,i)=>i===threadIndex?{...t,unread:0}:t)),[]);
+  const addIncomingMessage=useCallback(({recipient,role,text,active=false})=>setMessageThreads(prev=>{const i=prev.findIndex(t=>t.ward===wardIndex&&t.name===recipient);if(i>=0)return prev.map((t,j)=>j===i?{...t,unread:active?0:t.unread+1,messages:[...t.messages,{from:'them',text,time:'Just now'}]}:t);return [...prev,{ward:wardIndex,name:recipient,role,unread:active?0:1,messages:[{from:'them',text,time:'Just now'}]}]}),[wardIndex]);
+  const clearPendingMessageAction=useCallback(()=>setPendingMessageAction(null),[]);
+  const sendNewMessage=useCallback(({recipient,role,text})=>{
+    setMessageThreads(prev=>{const index=prev.findIndex(t=>t.ward===wardIndex&&t.name===recipient);if(index>=0)return prev.map((t,i)=>i===index?{...t,unread:0,messages:[...t.messages,{from:'you',text,time:'Just now'}]}:t);return [...prev,{ward:wardIndex,name:recipient,role,unread:0,messages:[{from:'you',text,time:'Just now'}]}]});setActiveThreadName(recipient);
+    addAlert('Messages',`Message sent to ${recipient}`,'/inbox');
+  },[wardIndex,addAlert]);
+  const updateWard=(index,updater)=>setWards(prev=>prev.map((w,i)=>i===index?updater({...w,fees:w.fees.map(f=>({...f}))}):w));
+  const payFees=useCallback((feeIndexes,method='UPI')=>{
+    const current=wards[wardIndex];const indexes=feeIndexes?.length?feeIndexes:current.fees.map((_,i)=>i);
+    const due=indexes.reduce((sum,i)=>sum+Math.max(0,current.fees[i].amount-current.fees[i].paid),0);
+    if(!due){notify(`No dues pending for ${current.name.split(' ')[0]}`);return false;}
+    const wasEligible=current.subjects.every(x=>x.present/x.total>=.75) && current.fees.filter(f=>/Examination/.test(f.name)).every(f=>f.paid>=f.amount);const newEligible=current.subjects.every(x=>x.present/x.total>=.75) && current.fees.every((f,i)=>!/Examination/.test(f.name)||f.paid>=f.amount||indexes.includes(i));
+    const newTransactions=indexes.map(i=>({fee:current.fees[i],balance:Math.max(0,current.fees[i].amount-current.fees[i].paid)})).filter(x=>x.balance>0).map(({fee,balance},i)=>({ward:wardIndex,id:`TXN${current.id.slice(-4)}${Date.now().toString().slice(-4)}${i}`,date:new Date(`${referenceDate}T00:00:00`).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}),description:fee.name,method,amount:balance,status:'Success'}));
+    updateWard(wardIndex,w=>{indexes.forEach(i=>{if(w.fees[i])w.fees[i].paid=w.fees[i].amount;});return w;});
+    setTransactions(prev=>[...newTransactions,...prev]);addAlert('Fees',`Payment of ₹${due.toLocaleString('en-IN')} received · Receipt generated`,'/fees');
+    if(!wasEligible&&newEligible)addAlert('Exams','Hall ticket unlocked for CIA III','/examinations');
+    notify(`Payment of ₹${due.toLocaleString('en-IN')} received`,{label:'View receipt',to:'/fees',state:{tab:1}});return true;
+  },[wards,wardIndex,notify,addAlert]);
+  const bookMeeting=useCallback(data=>{const record={id:`MT-${Date.now().toString().slice(-6)}`,ward:wardIndex,status:'Requested',...data};setMeetings(prev=>[record,...prev]);setBookedSlots(prev=>prev.includes(data.time)?prev:[...prev,data.time]);addAlert('Meetings',`Meeting requested for ${data.date} at ${data.time}`,'/meetings');notify(`Meeting requested for ${data.time}`,{label:'View',to:'/meetings'});return record;},[wardIndex,addAlert,notify]);
+  const cancelMeeting=useCallback(id=>{setMeetings(prev=>prev.map(m=>m.id===id?{...m,status:'Cancelled'}:m));addAlert('Meetings','Meeting cancelled','/meetings');notify('Meeting cancelled');},[notify,addAlert]);
+  const submitLeave=useCallback(data=>{const record={id:`LV-${Date.now().toString().slice(-6)}`,ward:wardIndex,status:'Pending',remarks:`Awaiting ${ward.advisor}`,...data};setLeaveList(prev=>[record,...prev]);addAlert('Leave',`${data.type} application submitted for ${data.from}`,'/leave');notify('Leave application submitted',{label:'View',to:'/leave'});},[wardIndex,ward,addAlert,notify]);
+  const submitTicket=useCallback(data=>{const record={id:`GRV-${Date.now().toString().slice(-6)}`,ward:wardIndex,status:'Submitted',date:new Date(`${referenceDate}T00:00:00`).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}),...data};setTicketList(prev=>[record,...prev]);addAlert('Help Desk',`Ticket ${record.id} raised`,'/help');notify(`Ticket ${record.id} raised`,{label:'Track',to:'/help'});},[wardIndex,addAlert,notify]);
+  const respondConsent=useCallback((index,status)=>{setConsents(prev=>prev.map((x,i)=>i===index?{...x,status}:x));addAlert('Consent',`Consent ${status.toLowerCase()} · ${consents[index]?.title||'Request'}`,'/surveys');notify(`Response recorded: ${status}`);},[consents,addAlert,notify]);
+  const submitSurvey=useCallback((index,response)=>{setSurveyList(prev=>prev.map((x,i)=>i===index?{...x,status:'Submitted',response}:x));addAlert('Feedback',`Survey submitted · ${surveyList[index]?.title||'Survey'}`,'/surveys');notify('Feedback submitted');},[surveyList,addAlert,notify]);
+  const acknowledgeNotice=useCallback(index=>{setNoticeAcknowledgements(prev=>prev.includes(index)?prev:[...prev,index]);setReadNotices(prev=>prev.includes(index)?prev:[...prev,index]);addAlert('Notices',`Acknowledged · ${initialNotices[index]?.title||'Notice'}`,'/notices');notify('Notice acknowledged');},[notify,addAlert]);
+  const markAlertRead=useCallback(id=>setAlerts(prev=>prev.map(a=>a.id===id?{...a,read:true}:a)),[]);
+  const markAllAlertsRead=useCallback(()=>setAlerts(prev=>prev.map(a=>({...a,read:true}))),[]);
+  const submitMentorRequest=useCallback(data=>{const record={id:`MNT-${Date.now().toString().slice(-6)}`,ward:wardIndex,status:'Requested',...data};setMentorRequests(prev=>[record,...prev]);addAlert('Mentor',`Appointment requested with ${ward.mentor}`,'/mentor');notify(`Request sent to ${ward.mentor}`,{label:'View',to:'/mentor'});},[wardIndex,ward,addAlert,notify]);
+  const requestDocument=useCallback(data=>{setDocumentRequests(prev=>[{id:`DOC-${Date.now().toString().slice(-6)}`,ward:wardIndex,status:'Requested',date:'Today',...data},...prev]);addAlert('Documents',`${data.title} request submitted`,'/documents');notify(`${data.title} requested`);},[wardIndex,addAlert,notify]);
+  const value=useMemo(()=>({ward,wards,setWards,wardIndex,setWardIndex,navStack,setNavStack,dark,setDark,authenticated,setAuthenticated,drawer,setDrawer,toast,toastAction,notify,dismissToast,messageThreads,setMessageThreads,sendMessage,sendNewMessage,ticketList,setTicketList,leaveList,submitLeave,meetings,bookedSlots,bookMeeting,cancelMeeting,transactions,payFees,consents,respondConsent,surveyList,submitSurvey,readNotices,setReadNotices,noticeAcknowledgements,acknowledgeNotice,alerts,markAlertRead,markAllAlertsRead,alertPreferences,setAlertPreferences,guardianProfile,setGuardianProfile,documentRequests,requestDocument,mentorRequests,submitMentorRequest,activeThreadName,setActiveThreadName,messageDraft,setMessageDraft,markThreadRead,addIncomingMessage,pendingMessageAction,clearPendingMessageAction,condonationStatus,openConversation,addAlert,updateWard}),[ward,wards,wardIndex,navStack,dark,authenticated,drawer,toast,toastAction,notify,dismissToast,messageThreads,sendMessage,sendNewMessage,ticketList,leaveList,submitLeave,meetings,bookedSlots,bookMeeting,cancelMeeting,transactions,payFees,consents,respondConsent,surveyList,submitSurvey,readNotices,noticeAcknowledgements,acknowledgeNotice,alerts,markAlertRead,markAllAlertsRead,alertPreferences,guardianProfile,documentRequests,requestDocument,mentorRequests,submitMentorRequest,activeThreadName,messageDraft,markThreadRead,addIncomingMessage,pendingMessageAction,clearPendingMessageAction,condonationStatus,openConversation,addAlert,updateWard]);
+  return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>;
+}
+export const usePortal=()=>useContext(PortalContext);
